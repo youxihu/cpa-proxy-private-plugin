@@ -1,0 +1,33 @@
+# Local secrets and machine-specific files
+*.env
+*.env.*
+*.env~
+!.env.example
+oss-image-uploader.access.json
+oss-image-uploader.access.json.*
+.oss-access-*
+.DS_Store
+.idea/
+.vscode/
+
+# Local benchmark configuration and results
+config.yaml
+config.yml
+config.yaml.*
+config.yml.*
+config.yaml~
+config.yml~
+!config.yaml.tpl
+!config.yml.tpl
+response.json
+response.json.*
+oss-image-uploader/scripts/.runs/
+__pycache__/
+*.pyc
+
+# CPA plugin build artifacts
+*.so
+*.so.*
+*.dylib
+*.dylib.*
+oss-image-uploader/*.h
