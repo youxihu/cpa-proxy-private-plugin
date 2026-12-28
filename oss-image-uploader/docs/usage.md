@@ -69,7 +69,7 @@ jq '{top_level: keys, count: (.data // [] | length), fields: [.data[]? | keys], 
 
 ### 上传成功 · HTTP 200
 
-以下为 0.0.2 配置公开域名时的示例响应。对象键仅用于说明。
+以下为 0.0.3 配置公开域名时的示例响应。对象键仅用于说明。
 
 ```json
 {

@@ -1,6 +1,6 @@
 # oss-image-uploader
 
-[版本 0.0.2](CHANGELOG.md)。该插件在 CLIProxyAPI 返回生图结果前，将 Base64 图片通过 OSS 传输加速上传，再把公开 CDN 链接或短期 OSS 签名链接交给调用方。适合希望减少生图响应体积、避免调用方重复上传的场景。
+[版本 0.0.3](CHANGELOG.md)。该插件在 CLIProxyAPI 返回生图结果前，将 Base64 图片通过 OSS 传输加速上传，再把公开 CDN 链接或短期 OSS 签名链接交给调用方。适合希望减少生图响应体积、避免调用方重复上传的场景。
 
 **只需要调用接口？** 请看[调用说明](docs/usage.md)，其中包含 cURL、Java、下载验证和回退示例。
 
@@ -10,6 +10,8 @@
 2. 插件在转发前从请求中去掉 `upload_to_oss`，按宿主提供的 `CallerScope` 校验白名单。未授权请求返回 HTTP 403。通过后由宿主正常调用模型。
 3. 对 HTTP 200 响应，整批检查 `data[].b64_json` 或 `data[].url` 中的 Base64 Data URI。支持 PNG、JPEG、WebP，不抓取外部链接。
 4. 全部上传并生成链接后，按原顺序返回 `data[].url`。图片项不含 `b64_json` 和 `encrypted_edit_state`，其余字段按上游值保留，包括 `usage` 和 `generation_id`。失败时返回整批原响应，已经写入的对象可能保留。
+
+响应拦截阶段声明 `response_interceptor_omit_request_bodies`，宿主省略原始请求正文和转发请求正文。请求拦截阶段仍读取上传开关，响应阶段仍接收图片数据。调用方无需调整参数。
 
 ## 运行配置
 
@@ -67,7 +69,7 @@ install -d -m 0700 "${CPA_HOME:?}/plugins/oss-image-uploader"
 
 读取 OSS 配置的 Go 测试统一用 `t.TempDir()` 隔离文件路径，环境变量用例指向临时目录中不存在的文件。测试无需部署凭据。
 
-以下命令在插件目录执行。使用 [go.mod](go.mod) 指定的 Go 工具链、C 编译器和支持对应插件 ABI 的宿主。当前依赖 CLIProxyAPI SDK `v8.0.56`。在与目标系统、架构及 libc 兼容的 Linux 环境执行：
+以下命令在插件目录执行。使用 [go.mod](go.mod) 指定的 Go 工具链、C 编译器和支持对应插件 ABI 的宿主。当前依赖 CLIProxyAPI SDK `v8.1.37`（ABI 1，RPC Schema 16），请使用支持 Schema 16 的宿主。在与目标系统、架构及 libc 兼容的 Linux 环境执行：
 
 ```sh
 go test -race ./...

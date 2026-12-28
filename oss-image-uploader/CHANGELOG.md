@@ -1,5 +1,10 @@
 # 更新日志
 
+## 0.0.3 · 2026-12-28
+
+- CLIProxyAPI SDK 升级至 `v8.1.37`，插件注册使用 RPC Schema 16，原生 ABI 为 1。
+- 响应拦截阶段通过 `response_interceptor_omit_request_bodies` 省略 `OriginalRequest` 和 `RequestBody`，减少请求正文的重复传递。生图调用参数、白名单、上传方式和返回格式保持不变。
+
 ## 0.0.2 · 2026-12-28
 
 - 新增可选配置 `CPA_OSS_PUBLIC_HOST`。配置后返回公开 HTTPS 图片链接，保留对象键中的斜杠，不带签名和过期参数。未配置时返回限时 OSS 签名链接。

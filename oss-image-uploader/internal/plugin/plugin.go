@@ -57,15 +57,16 @@ func (p *Plugin) dispatch(method string, raw []byte) (any, error) {
 		return map[string]any{
 			"schema_version": pluginabi.SchemaVersion,
 			"metadata": api.Metadata{
-				Name: "oss-image-uploader", Version: "0.0.2", Author: "youxihu",
+				Name: "oss-image-uploader", Version: "0.0.3", Author: "youxihu",
 				ConfigFields:     fields,
 				GitHubRepository: "https://github.com/youxihu/cpa-proxy-private-plugin",
 			},
 			"capabilities": map[string]bool{
-				"request_interceptor":                 true,
-				"request_interceptor_omit_body_after": true,
-				"response_interceptor":                true,
-				"request_lifecycle_plugin":            true,
+				"request_interceptor":                      true,
+				"request_interceptor_omit_body_after":      true,
+				"response_interceptor":                     true,
+				"response_interceptor_omit_request_bodies": true,
+				"request_lifecycle_plugin":                 true,
 			},
 		}, nil
 	case pluginabi.MethodRequestInterceptBefore:

@@ -192,6 +192,15 @@ func TestCallerWhitelist(t *testing.T) {
 	clients("first-dummy-key", "second-dummy-key", "first-dummy-key", "fi-other-key", "short")
 	raw, _ := json.Marshal(map[string][]byte{"config_yaml": []byte("enabled: true")})
 	registration := p.Call(pluginabi.MethodPluginRegister, raw)
+	var envelope struct {
+		Result struct {
+			Schema       uint32          `json:"schema_version"`
+			Capabilities map[string]bool `json:"capabilities"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(registration, &envelope) != nil || envelope.Result.Schema < pluginabi.SchemaVersionResponseInterceptorOmitRequestBodies || !envelope.Result.Capabilities["response_interceptor"] || !envelope.Result.Capabilities["response_interceptor_omit_request_bodies"] {
+		t.Fatal("response interceptor must opt out of request bodies")
+	}
 	if !bytes.Contains(registration, []byte("fi******ey")) || bytes.Contains(registration, []byte("dummy-key")) || bytes.Contains(registration, []byte("short")) || bytes.Contains(registration, []byte("allowed_api_keys")) {
 		t.Fatal("unexpected metadata")
 	}
