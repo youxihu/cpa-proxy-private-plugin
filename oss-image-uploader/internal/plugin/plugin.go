@@ -57,7 +57,7 @@ func (p *Plugin) dispatch(method string, raw []byte) (any, error) {
 		return map[string]any{
 			"schema_version": pluginabi.SchemaVersion,
 			"metadata": api.Metadata{
-				Name: "oss-image-uploader", Version: "0.0.1", Author: "youxihu",
+				Name: "oss-image-uploader", Version: "0.0.2", Author: "youxihu",
 				ConfigFields:     fields,
 				GitHubRepository: "https://github.com/youxihu/cpa-proxy-private-plugin",
 			},

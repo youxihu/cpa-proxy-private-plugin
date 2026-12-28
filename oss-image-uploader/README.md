@@ -1,6 +1,6 @@
 # oss-image-uploader
 
-[版本 0.0.1](CHANGELOG.md)。该插件在 CLIProxyAPI 返回生图结果前，将 Base64 图片通过 OSS 传输加速上传，再把短期签名链接交给调用方。适合希望减少生图响应体积、避免调用方重复上传的场景。
+[版本 0.0.2](CHANGELOG.md)。该插件在 CLIProxyAPI 返回生图结果前，将 Base64 图片通过 OSS 传输加速上传，再把公开 CDN 链接或短期 OSS 签名链接交给调用方。适合希望减少生图响应体积、避免调用方重复上传的场景。
 
 **只需要调用接口？** 请看[调用说明](docs/usage.md)，其中包含 cURL、Java、下载验证和回退示例。
 
@@ -9,7 +9,7 @@
 1. 仅处理非流式 `POST /v1/images/generations`。请求体顶层的 `upload_to_oss` 必须是布尔值 `true`。省略该字段或传入 `false` 时，插件不上传图片。
 2. 插件在转发前从请求中去掉 `upload_to_oss`，按宿主提供的 `CallerScope` 校验白名单。未授权请求返回 HTTP 403。通过后由宿主正常调用模型。
 3. 对 HTTP 200 响应，整批检查 `data[].b64_json` 或 `data[].url` 中的 Base64 Data URI。支持 PNG、JPEG、WebP，不抓取外部链接。
-4. 全部上传并签名成功后，按原顺序返回 `data[].url`。图片项不含 `b64_json` 和 `encrypted_edit_state`，其余字段按上游值保留，包括 `usage` 和 `generation_id`。失败时返回整批原响应，已经写入的对象可能保留。
+4. 全部上传并生成链接后，按原顺序返回 `data[].url`。图片项不含 `b64_json` 和 `encrypted_edit_state`，其余字段按上游值保留，包括 `usage` 和 `generation_id`。失败时返回整批原响应，已经写入的对象可能保留。
 
 ## 运行配置
 
@@ -44,6 +44,7 @@ install -d -m 0700 "${CPA_HOME:?}/plugins/oss-image-uploader"
 | `CPA_OSS_SIGN_TTL_SECONDS` | 默认 3600 | 下载链接有效秒数，最大 604800，受临时凭据剩余时间限制 |
 | `CPA_OSS_UPLOAD_TIMEOUT_SECONDS` | 默认 60 | 整批图片共享的上传超时秒数 |
 | `CPA_OSS_UPLOAD_ENDPOINT` | 可省略 | 仅接受 `https://oss-accelerate.aliyuncs.com` |
+| `CPA_OSS_PUBLIC_HOST` | 可省略 | 可信 CDN 完整主机名，如 `cdn.example.com`。配置后返回公开 HTTPS 链接，任何持有链接的人都可读取，签名有效期不适用。需在 CDN 单独授权对应对象路径。留空使用 OSS 签名。 |
 | `CPA_OSS_DOWNLOAD_ENDPOINT` | 可省略 | 仅接受 `https://oss-<region>.aliyuncs.com`，默认从地域推导 |
 
 文件中的 OSS 变量应使用统一的 `<前缀>_OSS_` 格式，建议使用上表的 `CPA_OSS_`。进程环境变量必须使用 `CPA_OSS_`。修改文件后重新加载插件，修改进程环境后重启宿主。
@@ -108,7 +109,7 @@ CGO_ENABLED=1 go build -trimpath -ldflags='-s -w' -buildmode=c-shared -o oss-ima
    ```
 
 4. 在 Compose 项目目录执行 `docker compose up -d`，在管理面板确认插件已注册并启用，按[白名单说明](#3-管理上传白名单)授权客户端。
-5. 按[调用说明](docs/usage.md)验证授权上传、未授权拒绝和普通生图。对签名链接执行 GET，检查下载状态、图片类型和内容。
+5. 按[调用说明](docs/usage.md)验证授权上传、未授权拒绝和普通生图。对下载链接执行 GET，检查下载状态、图片类型和内容。
 
 ## 本地脚本
 
@@ -136,7 +137,7 @@ chmod 600 .env
 | `python3 -B scripts/baseline.py --oss-env test` | 请求生成一张图片，由本机解码，通过 OSS 普通公网域名上传并回读校验 |
 | `python3 -B scripts/compare.py BA` | 依次测试插件上传（B）和调用方上传（A）。每个字母一次请求，失败时停止 |
 
-对比时以请求发出至取得可用链接的耗时为准，签名下载单独计时。记录保存在 `scripts/.runs/`，含地址、对象键和时间信息，不要直接公开。
+对比时以请求发出至取得可用链接的耗时为准，下载单独计时。记录保存在 `scripts/.runs/`，含地址、对象键和时间信息，不要直接公开。
 
 ## 查看调用日志
 

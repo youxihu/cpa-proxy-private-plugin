@@ -22,7 +22,7 @@ func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f
 func configure(t *testing.T) {
 	t.Helper()
 	t.Setenv("CPA_OSS_CONFIG_PATH", filepath.Join(t.TempDir(), ".env"))
-	for _, k := range []string{"UPLOAD_ENDPOINT", "DOWNLOAD_ENDPOINT", "UPLOAD_TIMEOUT_SECONDS", "SIGN_TTL_SECONDS", "SECURITY_TOKEN", "SECURITY_TOKEN_EXPIRATION"} {
+	for _, k := range []string{"PUBLIC_HOST", "UPLOAD_ENDPOINT", "DOWNLOAD_ENDPOINT", "UPLOAD_TIMEOUT_SECONDS", "SIGN_TTL_SECONDS", "SECURITY_TOKEN", "SECURITY_TOKEN_EXPIRATION"} {
 		t.Setenv("CPA_OSS_"+k, "")
 	}
 	t.Setenv("CPA_OSS_BUCKET", "example-images")
@@ -65,6 +65,35 @@ func TestOSSUploadAndSign(t *testing.T) {
 	s.expires = time.Now().Add(-time.Minute)
 	if _, err = s.Upload(t.Context(), "expired", nil, "image/png", "png"); err == nil {
 		t.Fatal("expired token accepted")
+	}
+}
+
+func TestPublicDownload(t *testing.T) {
+	configure(t)
+	for _, host := range []string{"https://cdn.example.com", "cdn.example.com/path", "a@cdn.example.com", "cdn.example.com:443", "cdn.example.com?x=1"} {
+		t.Setenv("CPA_OSS_PUBLIC_HOST", host)
+		if _, err := New(); err == nil {
+			t.Errorf("accepted invalid host %q", host)
+		}
+	}
+	t.Setenv("CPA_OSS_PUBLIC_HOST", "cdn.example.com")
+	for _, env := range []string{"test", "prod"} {
+		t.Setenv("CPA_OSS_ENV", env)
+		var path string
+		s, err := newStore(&http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			if r.Method != "PUT" || r.URL.Host != "example-images.oss-accelerate.aliyuncs.com" {
+				t.Fatal("unexpected upload endpoint")
+			}
+			path = r.URL.Path
+			return &http.Response{StatusCode: 200, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := s.Upload(t.Context(), "test", []byte("image bytes"), "image/png", "png")
+		if err != nil || !strings.HasPrefix(path, "/cpa-images/"+env+"/") || result != "https://cdn.example.com"+path {
+			t.Fatal("unexpected public URL")
+		}
 	}
 }
 

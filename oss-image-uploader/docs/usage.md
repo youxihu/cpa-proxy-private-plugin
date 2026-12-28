@@ -1,10 +1,10 @@
 # CPA 生图接口接入指南
 
-本文介绍如何通过 CPA 生图接口获取 OSS 签名链接。开始前，请向[白名单管理员](../README.md#3-管理上传白名单)确认请求域名、可用模型、已授权的 API Key 和预期的 OSS 下载主机名。插件部署见[配置说明](../README.md)。
+本文介绍如何通过 CPA 生图接口获取图片下载链接。开始前，请向[白名单管理员](../README.md#3-管理上传白名单)确认请求域名、可用模型、已授权的 API Key 和预期的下载主机名。插件部署见[配置说明](../README.md)。
 
-下文的 `cpa.example.invalid`、`your-test-bucket` 和 `cn-example` 均为占位值。示例使用测试前缀 `cpa-images/test/`，请按实际环境调整。
+下文的 `cpa.example.invalid`、`cdn.example.com` 和 `your-test-bucket` 均为占位值。示例使用测试前缀 `cpa-images/test/`，请按实际环境调整。
 
-**快速接入**　在非流式生图请求的 JSON 顶层设置 `"upload_to_oss": true`。收到响应后，优先识别并使用 OSS 签名链接。如果收到 Base64，由调用方解码并按需上传。不要为同一张图重新发起生图。
+**快速接入**　在非流式生图请求的 JSON 顶层设置 `"upload_to_oss": true`。收到响应后，优先识别并使用图片下载链接。如果收到 Base64，由调用方解码并按需上传。不要为同一张图重新发起生图。
 
 ## 1. 接口与授权
 
@@ -14,7 +14,7 @@
 | 认证 | `Authorization: Bearer <CPA_API_KEY>`，使用已加入插件白名单的业务 Key，不要传 Hash |
 | 请求与响应 | `Content-Type: application/json`，非流式 |
 | 测试存储 | OSS，Bucket 为 `your-test-bucket`，对象键前缀为 `cpa-images/test/` |
-| 调用方凭据 | 调用 CPA 只需要 CPA Key。直接使用签名链接无需 OSS AK/SK。调用方自行上传 Base64 图片时需具备目标存储的写入权限 |
+| 调用方凭据 | 调用 CPA 只需要 CPA Key。直接使用下载链接无需 OSS AK/SK。调用方自行上传 Base64 图片时需具备目标存储的写入权限 |
 
 CPA 先认证，再由插件校验当前 Key 对应的调用方标识。业务方无需传 `CallerScope`，也不能通过请求指定 Bucket、环境、文件名或有效期。联调前确认实际运行服务使用的 Key 已授权。更换 Key 后，请管理员刷新插件列表，在「编辑配置」中开启新 Key 对应的上传开关并保存。业务备注 `remark` 无需随请求传递。仅修改调用方的 .env 不会自动授权，不要在工单或群聊中贴出 Key。
 
@@ -69,7 +69,7 @@ jq '{top_level: keys, count: (.data // [] | length), fields: [.data[]? | keys], 
 
 ### 上传成功 · HTTP 200
 
-以下是 0.0.1 的示例响应。字段值仅用于说明，URL 已省略真实签名，不能用于下载。
+以下为 0.0.2 配置公开域名时的示例响应。对象键仅用于说明。
 
 ```json
 {
@@ -90,7 +90,7 @@ jq '{top_level: keys, count: (.data // [] | length), fields: [.data[]? | keys], 
   "data": [
     {
       "generation_id": "89c45431-1b54-4ef4-b2de-9d03891dc123",
-      "url": "https://your-test-bucket.oss-cn-example.aliyuncs.com/cpa-images%2Ftest%2F2025%2F01%2F01%2F550e8400-e29b-41d4-a716-446655440000.png?x-oss-expires=3600&x-oss-signature=REDACTED"
+      "url": "https://cdn.example.com/cpa-images/test/2026/12/25/550e8400-e29b-41d4-a716-446655440000.png"
     }
   ]
 }
@@ -100,7 +100,7 @@ jq '{top_level: keys, count: (.data // [] | length), fields: [.data[]? | keys], 
 
 | 原始字段 | 成功转换后的行为 |
 | --- | --- |
-| `data[i].b64_json` 或 `data[i].url` 中的 Base64 Data URI | 图片写入 OSS，返回 `data[i].url` 签名链接，响应中不含 `b64_json` |
+| `data[i].b64_json` 或 `data[i].url` 中的 Base64 Data URI | 图片写入 OSS，返回 `data[i].url` 下载链接，响应中不含 `b64_json` |
 | `data[i].encrypted_edit_state` | 成功响应中省略该字段，插件不保存编辑状态 |
 | 其他顶层字段和图片项字段 | 原样保留上游提供的值，包括 `usage`、`generation_id`、空值和扩展字段。缺失的字段不会补齐 |
 
@@ -109,8 +109,8 @@ jq '{top_level: keys, count: (.data // [] | length), fields: [.data[]? | keys], 
 **如何使用链接**
 
 - 将完整 URL 交给业务方直接 GET。无需再次下载上传，不要向 OSS 转发 CPA 的 Authorization 请求头。
-- 路径中的 `%2F` 是正常编码。保留原始 URL 与查询串，避免替换斜杠、重新编码、拼接参数或让框架再次编码。
-- 默认签名有效期为 3600 秒，实际以签名参数和凭据有效期为准。链接过期不代表对象已被删除。长期引用可保存 Bucket 和对象键，由已有授权的业务服务按需重新签名。插件未提供续签接口。
+- 公开 CDN 地址使用普通斜杠，不带签名参数。任何拿到地址的人都可以读取公开图片，无签名到期时间。保留原始 URL 与查询串，避免替换斜杠、重新编码、拼接参数或让框架再次编码。
+- 未配置公开域名时返回 OSS 签名链接，路径可能包含 `%2F`，默认签名有效期为 3600 秒，实际以签名参数和凭据有效期为准。链接过期不代表对象已被删除。长期引用可保存 Bucket 和对象键，由已有授权的业务服务按需重新签名。插件未提供续签接口。
 - 提取对象键时先核对 HTTPS 和完整主机名，仅对 URL 的路径解码一次，去掉开头的一个 `/`。示例对象键为 `cpa-images/test/2025/01/01/550e8400-e29b-41d4-a716-446655440000.png`。不要把查询串存入对象键。
 
 ### 返回上游图片数据 · HTTP 200
@@ -131,7 +131,7 @@ jq '{top_level: keys, count: (.data // [] | length), fields: [.data[]? | keys], 
 | --- | --- |
 | HTTP 非 200 | 进入错误处理，不按图片解析 |
 | `data` 缺失、为空或结构错误 | 记录响应异常，不返回空链接 |
-| 每项均为预期 OSS 签名 URL | 按原顺序直接使用 URL，跳过本地解码和上传 |
+| 每项均为预期的图片下载 URL | 按原顺序直接使用 URL，跳过本地解码和上传 |
 | 含 `b64_json` 或 `url` 以 `data:image/` 开头 | 由调用方解码图片并按需上传。Data URI 只解码逗号后的 Base64 内容 |
 | 普通外部链接或混合结果 | 按业务规则校验和处理，不能视为已写入 `your-test-bucket`，不要自动抓取陌生地址 |
 
@@ -139,7 +139,7 @@ jq '{top_level: keys, count: (.data // [] | length), fields: [.data[]? | keys], 
 
 ### Java 接入示例
 
-以下片段使用 Java 11+ 和 Jackson。构造请求时设置上传开关，收到响应后先判断整批图片是否均为预期的签名链接。示例只识别当前测试环境的 URL，不验证签名的密码学有效性。
+以下片段使用 Java 11+ 和 Jackson。构造请求时设置上传开关，收到响应后先判断整批图片是否均为预期的公开 CDN 链接。以下示例限定测试目录，正式环境应将路径前缀调整为 `/cpa-images/prod/`。
 
 ```java
 // requestBody 是表示生图请求体的 ObjectNode。
@@ -149,7 +149,6 @@ requestBody.put("upload_to_oss", true);
 ```java
 import com.fasterxml.jackson.databind.JsonNode;
 import java.net.URI;
-import java.util.Arrays;
 
 final class CpaImageResult {
     static boolean isTestOssBatch(JsonNode root, String expectedHost) {
@@ -162,10 +161,10 @@ final class CpaImageResult {
             try {
                 URI uri = URI.create(raw);
                 if (!expectedHost.equals(uri.getRawAuthority())
-                        || !uri.getPath().startsWith("/cpa-images/test/")
-                        || uri.getRawQuery() == null
-                        || Arrays.stream(uri.getRawQuery().split("&"))
-                            .noneMatch(p -> p.matches("x-oss-signature=.+"))) {
+                        || !uri.getRawPath().startsWith("/cpa-images/test/")
+                        || !uri.normalize().equals(uri)
+                        || uri.getRawPath().contains("%")
+                        || uri.getRawQuery() != null || uri.getRawFragment() != null) {
                     return false;
                 }
             } catch (IllegalArgumentException e) {
@@ -199,13 +198,13 @@ final class CpaImageResult {
 | CPA 返回 403 且错误码为 `oss_upload_forbidden` | 联系 CPA 管理员核对白名单，不要自动删除开关重试 |
 | 其他非 200 响应 | 保留 CPA 或上游错误语义，按业务策略处理 |
 | 请求超时或连接中断 | 生成结果可能已产生，先根据业务请求号排查，避免盲目重发 |
-| 下载 OSS 时返回 403 | 检查链接是否过期、签名参数是否齐全、路径是否被二次编码。不要重新生图来刷新签名 |
+| 下载 OSS 时返回 403 | 检查 CDN 目录授权和路径编码。签名模式还需检查参数及有效期。不要重新生图来刷新签名 |
 
 日志建议记录业务请求号、HTTP 状态、耗时、图片数量、响应类型和错误码。不要记录完整请求头、签名 URL、Base64 或原始响应体。
 
 ## 5. 联调验收与回退
 
-先将环境变量 `OSS_DOWNLOAD_HOST` 设置为可信的完整下载主机名（含 Bucket，例如 `your-test-bucket.oss-cn-example.aliyuncs.com`）。用下面的 Python 3 片段读取上一步 cURL 返回的单张图片，直连校验下载。仅用于联调，正式业务无需执行这次 GET。校验使用原始路径和查询串，不携带 CPA 密钥，不跟随重定向。
+先将环境变量 `OSS_DOWNLOAD_HOST` 设置为可信的完整下载主机名（此处为 `cdn.example.com`）。用下面的 Python 3 片段读取上一步 cURL 返回的单张图片，直连校验下载。仅用于联调，正式业务无需执行这次 GET。校验使用原始路径和查询串，不携带 CPA 密钥，不跟随重定向。
 
 ```bash
 python3 - "$workdir/response.json" <<'PY'
@@ -213,7 +212,7 @@ import http.client
 import os
 import json
 import sys
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import urlsplit
 
 with open(sys.argv[1], encoding="utf-8") as f:
     result = json.load(f)
@@ -225,12 +224,12 @@ host = os.environ.get("OSS_DOWNLOAD_HOST")
 if not host:
     sys.exit("请先设置 OSS_DOWNLOAD_HOST")
 if (u.scheme != "https" or u.netloc != host
-        or not unquote(u.path).startswith("/cpa-images/test/")
-        or not parse_qs(u.query).get("x-oss-signature")):
-    sys.exit("未命中测试 OSS 签名链接，请按原响应处理")
+        or not u.path.startswith("/cpa-images/test/")
+        or u.query or u.fragment or "%" in u.path or ".." in u.path):
+    sys.exit("未命中测试图片下载链接，请按原响应处理")
 conn = http.client.HTTPSConnection(host, timeout=30)
 try:
-    conn.request("GET", u.path + "?" + u.query)
+    conn.request("GET", u.path)
     res = conn.getresponse()
     mime = res.getheader("Content-Type", "").split(";")[0]
     size = len(res.read())
@@ -250,7 +249,7 @@ rm -- "${workdir:?}/response.json" && rmdir -- "$workdir"
 
 | 验收场景 | 预期 |
 | --- | --- |
-| 授权 Key + 布尔值 `true` | 收到签名 URL，GET 200，上游提供的元数据保留，图片项不含 `b64_json` 和 `encrypted_edit_state` |
+| 授权 Key + 布尔值 `true` | 收到图片下载 URL，GET 200，上游提供的元数据保留，图片项不含 `b64_json` 和 `encrypted_edit_state` |
 | 省略开关或传 `false` | CPA 返回普通生图结果，插件不上传图片 |
 | 未授权但有效的 CPA Key + `true` | HTTP 403，错误码为 `oss_upload_forbidden` |
 | 用两类 Base64 响应做本地模拟（将截短内容换成有效图片） | 调用方解码图片，不重复请求模型 |

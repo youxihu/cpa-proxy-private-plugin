@@ -19,14 +19,17 @@ import (
 
 const accelerate = "https://oss-accelerate.aliyuncs.com"
 
+var publicHostPattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+
 var regionPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)+$`)
 
 type Store struct {
-	put, get *oss.Bucket
-	env      string
-	Timeout  time.Duration
-	ttl      int64
-	expires  time.Time
+	put, get   *oss.Bucket
+	publicHost string
+	env        string
+	Timeout    time.Duration
+	ttl        int64
+	expires    time.Time
 }
 
 // 只允许输出受控诊断码，避免把 SDK 错误中的配置值带进日志。
@@ -153,7 +156,11 @@ func newStore(client *http.Client) (*Store, error) {
 	if err != nil {
 		return nil, configError("category=timeout reason=invalid_seconds")
 	}
-	s := &Store{env: env, ttl: ttl, Timeout: time.Duration(timeout) * time.Second}
+	publicHost := setting("PUBLIC_HOST")
+	if publicHost != "" && (len(publicHost) > 253 || !publicHostPattern.MatchString(publicHost)) {
+		return nil, configError("category=endpoint reason=invalid_PUBLIC_HOST")
+	}
+	s := &Store{publicHost: publicHost, env: env, ttl: ttl, Timeout: time.Duration(timeout) * time.Second}
 	opts := []oss.ClientOption{oss.AuthVersion(oss.AuthV4), oss.Region(region)}
 	if client != nil {
 		opts = append(opts, oss.HTTPClient(client))
@@ -168,7 +175,11 @@ func newStore(client *http.Client) (*Store, error) {
 		}
 		opts = append(opts, oss.SecurityToken(token))
 	}
-	for _, endpoint := range []string{accelerate, download} {
+	endpoints := []string{accelerate}
+	if publicHost == "" {
+		endpoints = append(endpoints, download)
+	}
+	for _, endpoint := range endpoints {
 		client, err := oss.New(endpoint, id, secret, opts...)
 		if err != nil {
 			return nil, configError("category=client reason=sdk_initialization_failed")
@@ -195,7 +206,7 @@ func objectKey(env, ext string, now time.Time) string {
 	return fmt.Sprintf("cpa-images/%s/%s/%x-%x-%x-%x-%x.%s", env, day, id[:4], id[4:6], id[6:8], id[8:10], id[10:], ext)
 }
 
-// Upload 使用加速域名写入，使用 Bucket 所在地域的公网域名签发下载链接。
+// Upload 使用加速域名写入，返回公开 HTTPS 链接或 OSS 签名链接。
 func (s *Store) Upload(ctx context.Context, id string, data []byte, mime, ext string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -211,12 +222,16 @@ func (s *Store) Upload(ctx context.Context, id string, data []byte, mime, ext st
 		return "", err
 	}
 	putTime := time.Since(started)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if s.publicHost != "" {
+		log.Printf("oss-image-uploader request=%q key=%s bytes=%d put_us=%d download=public", id, key, len(data), putTime.Microseconds())
+		return "https://" + s.publicHost + "/" + key, nil
+	}
 	ttl := s.ttl
 	if !s.expires.IsZero() {
 		ttl = min(ttl, int64(time.Until(s.expires)/time.Second)-1)
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
 	}
 	if ttl < 1 {
 		return "", errors.New("expired credentials")

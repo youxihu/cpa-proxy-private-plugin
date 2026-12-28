@@ -28,6 +28,7 @@ def run(cfg, env, mode, timeout):
             return result
         data = json.loads(raw)
         [entry] = data["data"]
+        host = cfg.oss_host
         if mode == "A":
             [image] = base.parse_images(data)
             key = base.object_key("test", image["format"], datetime.now(base.BEIJING_TZ))
@@ -44,15 +45,18 @@ def run(cfg, env, mode, timeout):
             result.update(response_fields=sorted(data), image_fields=sorted(entry))
             u = urlsplit(entry["url"])
             result["encoded_slash"] = "%2f" in u.path.lower()
-            if (u.scheme != "https" or u.netloc != cfg.oss_host
+            public_host = env.get("CPA_OSS_PUBLIC_HOST")
+            host = public_host or cfg.oss_host
+            if (u.scheme != "https" or u.netloc != host or u.fragment
                     or not unquote(u.path).startswith("/cpa-images/test/")
-                    or not parse_qs(u.query).get("x-oss-signature")):
+                    or (public_host and (u.query or "%" in u.path))
+                    or (not public_host and not parse_qs(u.query).get("x-oss-signature"))):
                 result["status"] = "invalid_url"
                 return result
             key = unquote(u.path)[1:]
-            path = u.path + "?" + u.query
+            path = u.path + ("?" + u.query if u.query else "")
         result.update(total_ms=(time.perf_counter() - start) * 1000, key=key)
-        status, _, img, dt, ip = base.https_request(cfg.oss_host, "GET", path, {}, None, timeout)
+        status, _, img, dt, ip = base.https_request(host, "GET", path, {}, None, timeout)
         result.update(get_http=status, get_ms=dt["total_ms"], get_peer=ip, image_bytes=len(img))
         if status == 200 and base.detect_image(img) and (mode == "B" or img == image["data"]):
             result["status"] = "ok"
