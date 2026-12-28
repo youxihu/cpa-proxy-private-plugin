@@ -4,6 +4,7 @@
 
 - CLIProxyAPI SDK 升级至 `v8.1.37`，插件注册使用 RPC Schema 16，原生 ABI 为 1。
 - 响应拦截阶段通过 `response_interceptor_omit_request_bodies` 省略 `OriginalRequest` 和 `RequestBody`，减少请求正文的重复传递。生图调用参数、白名单、上传方式和返回格式保持不变。
+- 改写图片响应时只读引用原始 JSON，跳过 `encrypted_edit_state` 内容解码和复制，减少大图响应的内存分配。新增编辑状态内存基准测试和上传失败时的原响应完整性测试。
 
 ## 0.0.2 · 2026-12-28
 

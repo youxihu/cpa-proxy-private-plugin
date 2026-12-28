@@ -13,6 +13,8 @@
 
 响应拦截阶段声明 `response_interceptor_omit_request_bodies`，宿主省略原始请求正文和转发请求正文。请求拦截阶段仍读取上传开关，响应阶段仍接收图片数据。调用方无需调整参数。
 
+改写期间，插件通过 `UnmarshalNoCopy` 只读引用原始响应中的 JSON 字段，避免逐层复制 `data` 和图片内容。对 `encrypted_edit_state` 只扫描 JSON 边界，不解码或复制字段值。上游仍可能传输该字段，整批回退时原始响应保持完整。
+
 ## 运行配置
 
 ### 1. 准备 OSS
@@ -74,8 +76,11 @@ install -d -m 0700 "${CPA_HOME:?}/plugins/oss-image-uploader"
 ```sh
 go test -race ./...
 go vet ./...
+go test -run '^$' -bench '^BenchmarkRewriteEditState$' -benchmem ./internal/plugin
 CGO_ENABLED=1 go build -trimpath -ldflags='-s -w' -buildmode=c-shared -o oss-image-uploader.so ./cmd
 ```
+
+基准测试固定图片内容，分别使用 0、1、4 MiB 的模拟编辑状态。对比 `B/op` 可观察单次改写分配的字节数。测试不调用上游或 OSS，也不测量宿主进程峰值内存。
 
 部署目录与 Compose 文件同级，宿主配置和插件文件分开放置。
 

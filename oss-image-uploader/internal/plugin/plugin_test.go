@@ -115,6 +115,36 @@ func TestCompatibility(t *testing.T) {
 	}
 }
 
+func TestRewriteKeepsOriginalForFallback(t *testing.T) {
+	body := []byte(`{"data":[{"encrypted_edit_state":"secret\\\"value","b64_json":"` + png + `","other":{"value":9007199254740993}}]}`)
+	original := bytes.Clone(body)
+	called := false
+	result := rewrite(t.Context(), "test", body, func(context.Context, string, []byte, string, string) (string, error) {
+		called = true
+		return "", errors.New("upload failed")
+	})
+	if !called || result != nil || !bytes.Equal(body, original) {
+		t.Fatal("fallback must preserve the original response")
+	}
+}
+
+func BenchmarkRewriteEditState(b *testing.B) {
+	upload := func(context.Context, string, []byte, string, string) (string, error) {
+		return "https://example.invalid/image.png", nil
+	}
+	for _, size := range []int{0, 1 << 20, 4 << 20} {
+		b.Run(fmt.Sprintf("%dMiB", size>>20), func(b *testing.B) {
+			body := []byte(`{"data":[{"b64_json":"` + png + `","encrypted_edit_state":"` + strings.Repeat("x", size) + `"}]}`)
+			b.ReportAllocs()
+			for b.Loop() {
+				if rewrite(b.Context(), "bench", body, upload) == nil {
+					b.Fatal("rewrite failed")
+				}
+			}
+		})
+	}
+}
+
 func TestInvalidBatch(t *testing.T) {
 	for _, entry := range []string{`{"b64_json":3}`, `{"url":false}`, `{"b64_json":"!"}`, `{"url":"https://example.invalid/1"}`, `{"b64_json":"dGV4dA=="}`, `{"url":"data:image/webp;base64,` + png + `"}`} {
 		body := []byte(`{"data":[{"b64_json":"` + png + `"},` + entry + `]}`)

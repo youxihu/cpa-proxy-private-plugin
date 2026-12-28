@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+
+	moejson "github.com/MoeForge/moego/json"
 )
 
 type image struct {
@@ -44,20 +46,22 @@ func decode(src source) (image, bool) {
 type uploadFunc func(context.Context, string, []byte, string, string) (string, error)
 
 func rewrite(ctx context.Context, id string, body []byte, upload uploadFunc) []byte {
-	// 保留未知字段的原始 JSON 数值精度，不依赖模型的元数据结构。
+	// 只在本次改写中借用只读响应，避免复制整个 data 和各图片字段。
 	var root map[string]json.RawMessage
 	var items []map[string]json.RawMessage
-	if json.Unmarshal(body, &root) != nil || json.Unmarshal(root["data"], &items) != nil || len(items) == 0 {
+	if moejson.UnmarshalNoCopy(body, &root) != nil || moejson.UnmarshalNoCopy(root["data"], &items) != nil || len(items) == 0 {
 		return nil
 	}
 	// 整批校验后再写，避免无效图片导致部分上传。
 	imgs := make([]image, len(items))
 	for i, item := range items {
+		// 仅扫描编辑状态的 JSON 边界，不解码或复制其内容。
+		delete(item, "encrypted_edit_state")
 		var src source
-		if raw, ok := item["b64_json"]; ok && json.Unmarshal(raw, &src.B64) != nil {
+		if raw, ok := item["b64_json"]; ok && moejson.UnmarshalNoCopy(raw, &src.B64) != nil {
 			return nil
 		}
-		if raw, ok := item["url"]; ok && json.Unmarshal(raw, &src.URL) != nil {
+		if raw, ok := item["url"]; ok && moejson.UnmarshalNoCopy(raw, &src.URL) != nil {
 			return nil
 		}
 		img, ok := decode(src)
@@ -66,7 +70,6 @@ func rewrite(ctx context.Context, id string, body []byte, upload uploadFunc) []b
 		}
 		imgs[i] = img
 		delete(item, "b64_json")
-		delete(item, "encrypted_edit_state")
 	}
 	for i, img := range imgs {
 		signed, err := upload(ctx, id, img.data, img.mime, img.ext)
