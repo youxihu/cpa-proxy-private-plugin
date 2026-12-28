@@ -69,7 +69,7 @@ jq '{top_level: keys, count: (.data // [] | length), fields: [.data[]? | keys], 
 
 ### 上传成功 · HTTP 200
 
-以下为 0.0.3 配置公开域名时的示例响应。对象键仅用于说明。
+以下为 0.0.4 配置公开域名时的示例响应。对象键仅用于说明。
 
 ```json
 {
@@ -96,7 +96,7 @@ jq '{top_level: keys, count: (.data // [] | length), fields: [.data[]? | keys], 
 }
 ```
 
-成功转换后，图片顺序不变。调用方只需读取 `data[i].url`，不要根据响应字段数量判断是否成功。
+同一图片同时含有多个来源时，优先使用有效的 `b64_json`，否则尝试 `url` 中的 Base64 Data URI。普通外部 URL 不会被抓取。成功转换后，图片顺序不变。调用方只需读取 `data[i].url`，不要根据响应字段数量判断是否成功。
 
 | 原始字段 | 成功转换后的行为 |
 | --- | --- |
@@ -115,15 +115,33 @@ jq '{top_level: keys, count: (.data // [] | length), fields: [.data[]? | keys], 
 
 ### 返回上游图片数据 · HTTP 200
 
-上传失败、超时、签名失败、格式不支持或上游已给出普通链接时，插件保留整批原响应。以下是两种可能的图片表示，内容已截短。
+插件回退时保留整批图片和上游字段，并在顶层增加 `oss_upload`。成功改写时不增加此字段。遇到回退时，使用已返回的图片，不要重新生图。以下示例已截短 Base64。
 
 ```json
-{"data":[{"b64_json":"iVBORw0KGgo..."}]}
+{
+  "data": [{"b64_json": "iVBORw0KGgo..."}],
+  "oss_upload": {
+    "status": "fallback",
+    "code": "upload_timeout",
+    "message": "OSS 上传超时，请使用返回的原图，无需重新生图。",
+    "request_id": "example-request-id"
+  }
+}
 ```
 
-```json
-{"data":[{"url":"data:image/png;base64,iVBORw0KGgo..."}]}
-```
+按 `oss_upload.code` 判断原因，使用 `request_id` 关联 CPA 日志中的 `request`。不要解析提示文案做业务判断。
+
+| code | 含义 |
+| --- | --- |
+| `upload_failed` | OSS 上传失败 |
+| `upload_timeout` | 上传超时 |
+| `credentials_expired` | 临时凭据已过期或剩余有效期不足 |
+| `sign_failed` | 已上传但下载链接签名失败 |
+| `invalid_image` | 图片数据异常或格式不支持 |
+| `external_url` | 上游返回普通链接，插件不抓取 |
+| `plugin_unavailable` | 响应处理时插件配置不可用 |
+
+非 JSON 对象、缺少 `data` 或已有 `error`、`oss_upload` 的响应，回退时原样透传，不覆盖已有字段。未开启上传时不增加诊断信息。
 
 **不能只判断 HTTP 200 或 `url` 非空。** 业务服务建议按下面的顺序处理，尤其要先区分 Data URI 和 HTTPS 链接。
 
@@ -185,12 +203,16 @@ final class CpaImageResult {
 ```json
 {
   "error": {
-    "message": "OSS upload is not permitted for this API key",
+    "message": "当前 API Key 未开启 OSS 上传权限，请联系管理员在插件配置中授权。",
     "type": "permission_error",
-    "code": "oss_upload_forbidden"
+    "code": "oss_upload_forbidden",
+    "reason": "upload_disabled",
+    "request_id": "example-request-id"
   }
 }
 ```
+
+`error.reason` 区分当前 Key 未获授权（`upload_disabled`）、未匹配到客户端（`unknown_caller`）、缺少身份或请求标识（`missing_identity`）及授权配置不可用（`config_unavailable`）。向管理员提供 `error.request_id`，无需发送密钥。
 
 | 现象 | 处理建议 |
 | --- | --- |

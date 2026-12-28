@@ -1,15 +1,15 @@
 # oss-image-uploader
 
-[版本 0.0.3](CHANGELOG.md)。该插件在 CLIProxyAPI 返回生图结果前，将 Base64 图片通过 OSS 传输加速上传，再把公开 CDN 链接或短期 OSS 签名链接交给调用方。适合希望减少生图响应体积、避免调用方重复上传的场景。
+[版本 0.0.4](CHANGELOG.md)。该插件在 CLIProxyAPI 返回生图结果前，将 Base64 图片通过 OSS 传输加速上传，再把公开 CDN 链接或短期 OSS 签名链接交给调用方。适合希望减少生图响应体积、避免调用方重复上传的场景。
 
 **只需要调用接口？** 请看[调用说明](docs/usage.md)，其中包含 cURL、Java、下载验证和回退示例。
 
 ## 工作方式
 
 1. 仅处理非流式 `POST /v1/images/generations`。请求体顶层的 `upload_to_oss` 必须是布尔值 `true`。省略该字段或传入 `false` 时，插件不上传图片。
-2. 插件在转发前从请求中去掉 `upload_to_oss`，按宿主提供的 `CallerScope` 校验白名单。未授权请求返回 HTTP 403。通过后由宿主正常调用模型。
-3. 对 HTTP 200 响应，整批检查 `data[].b64_json` 或 `data[].url` 中的 Base64 Data URI。支持 PNG、JPEG、WebP，不抓取外部链接。
-4. 全部上传并生成链接后，按原顺序返回 `data[].url`。图片项不含 `b64_json` 和 `encrypted_edit_state`，其余字段按上游值保留，包括 `usage` 和 `generation_id`。失败时返回整批原响应，已经写入的对象可能保留。
+2. 插件在转发前从请求中去掉 `upload_to_oss`，按宿主提供的 `CallerScope` 校验白名单。未授权请求返回 HTTP 403，包含拒绝原因和请求标识。通过后由宿主正常调用模型。
+3. 对 HTTP 200 响应，整批检查 `data[].b64_json` 或 `data[].url` 中的 Base64 Data URI。支持 PNG、JPEG、WebP，优先使用有效的 `b64_json`，否则尝试 `url` 中的 Base64 Data URI。插件不抓取外部链接。
+4. 全部上传并生成链接后，按原顺序返回 `data[].url`。图片项不含 `b64_json` 和 `encrypted_edit_state`，其余字段按上游值保留，包括 `usage` 和 `generation_id`。上传失败时保留 HTTP 200 和整批原图，在响应中补充 [`oss_upload` 回退信息](docs/usage.md)。已经写入的对象可能保留。
 
 响应拦截阶段声明 `response_interceptor_omit_request_bodies`，宿主省略原始请求正文和转发请求正文。请求拦截阶段仍读取上传开关，响应阶段仍接收图片数据。调用方无需调整参数。
 
@@ -107,13 +107,26 @@ CGO_ENABLED=1 go build -trimpath -ldflags='-s -w' -buildmode=c-shared -o oss-ima
    ```
 
 2. 将编译好的 `oss-image-uploader.so` 放在 `plugins/` 根目录。CPA 不递归扫描插件名子目录。`plugins/oss-image-uploader/.env` 只存放 OSS 配置，权限设为 `0600`。
-3. 在 CPA 服务的 Compose `volumes` 中配置以下挂载。配置目录供 CPA 读写，插件目录由宿主机维护。
+3. 将以下内容保存为 `docker-compose.yml`。示例假设已有完整的 CPA 配置文件，包含 `access.api-keys` 和上游配置。服务仅绑定本机端口。
 
    ```yaml
-   volumes:
-     - ./config:/CLIProxyAPI/config
-     - ./plugins:/CLIProxyAPI/plugins:ro
+   services:
+     cli-proxy-api:
+       image: eceasy/cli-proxy-api:v8.1.37
+       restart: unless-stopped
+       command: ["./CLIProxyAPI", "--config", "/CLIProxyAPI/config/config.yaml"]
+       environment:
+         CPA_CONFIG_PATH: /CLIProxyAPI/config/config.yaml
+       ports:
+         - "127.0.0.1:8317:8317"
+       volumes:
+         - ./config:/CLIProxyAPI/config
+         - ./plugins:/CLIProxyAPI/plugins:ro
+         - ./auths:/root/.cli-proxy-api
+         - ./logs:/CLIProxyAPI/logs
    ```
+
+   `--config` 指定 CPA 启动时读取的文件，`CPA_CONFIG_PATH` 只控制插件读哪份文件。沿用官方 Compose 单文件挂载 `./config.yaml:/CLIProxyAPI/config.yaml` 时，将两处路径都改为 `/CLIProxyAPI/config.yaml`，并保留插件目录挂载。插件只读取本地 YAML 中的 `access.api-keys`，请勿把上游厂商密钥放到该列表。
 
 4. 在 Compose 项目目录执行 `docker compose up -d`，在管理面板确认插件已注册并启用，按[白名单说明](#3-管理上传白名单)授权客户端。
 5. 按[调用说明](docs/usage.md)验证授权上传、未授权拒绝和普通生图。对下载链接执行 GET，检查下载状态、图片类型和内容。
@@ -152,7 +165,7 @@ chmod 600 .env
 
 - 对于已通过 CPA 认证、非流式且 `upload_to_oss: true` 的生图请求，搜索 `auth=allowed` 或 `auth=denied` 查看插件授权结果。授权通过不代表上游生图或上传成功。普通生图及被 CPA 提前拦截的请求没有此记录。
 - `fingerprint` 与开关旁的指纹一致，`remark` 取自当时的插件配置。找不到对应客户端时两项为空。备注对日志读者可见，只填业务名称。超过 256 字节或命中客户端密钥、链接等敏感特征的备注显示为 `[redacted]`。
-- 复制 `request` 的值搜索同一请求的授权、上传、签名和响应改写记录。`fallback=true` 表示返回上游响应。
+- 复制 `request` 的值搜索同一请求的授权、上传、签名和响应改写记录。`fallback=true` 表示未改写为下载链接，`reason` 记录回退原因。
 
 ## 常见问题
 

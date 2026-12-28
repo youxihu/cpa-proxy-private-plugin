@@ -17,6 +17,11 @@ import (
 	"github.com/aliyun/aliyun-oss-go-sdk/oss"
 )
 
+var (
+	ErrCredentialsExpired = errors.New("expired credentials")
+	ErrSignURL            = errors.New("failed to sign download URL")
+)
+
 const accelerate = "https://oss-accelerate.aliyuncs.com"
 
 var publicHostPattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
@@ -212,7 +217,7 @@ func (s *Store) Upload(ctx context.Context, id string, data []byte, mime, ext st
 		return "", err
 	}
 	if !s.expires.IsZero() && !s.expires.After(time.Now()) {
-		return "", errors.New("expired credentials")
+		return "", ErrCredentialsExpired
 	}
 	key := objectKey(s.env, ext, time.Now())
 	started := time.Now()
@@ -234,9 +239,12 @@ func (s *Store) Upload(ctx context.Context, id string, data []byte, mime, ext st
 		ttl = min(ttl, int64(time.Until(s.expires)/time.Second)-1)
 	}
 	if ttl < 1 {
-		return "", errors.New("expired credentials")
+		return "", ErrCredentialsExpired
 	}
 	signed, err := s.get.SignURL(key, oss.HTTPGet, ttl)
 	log.Printf("oss-image-uploader request=%q key=%s bytes=%d put_us=%d sign_us=%d signed=%t", id, key, len(data), putTime.Microseconds(), (time.Since(started) - putTime).Microseconds(), err == nil)
-	return signed, err
+	if err != nil {
+		return "", ErrSignURL
+	}
+	return signed, nil
 }

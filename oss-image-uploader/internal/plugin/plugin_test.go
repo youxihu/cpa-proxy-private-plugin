@@ -16,6 +16,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	api "github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+	"github.com/youxihu/cpa-proxy-private-plugin/oss-image-uploader/internal/storage"
 )
 
 const scope = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -70,7 +71,16 @@ func TestResponse(t *testing.T) {
 			t.Fatalf("uploads: %d", calls)
 		}
 		if fail {
-			if len(out.Body) != 0 || len(out.ClearHeaders) != 0 {
+			var got map[string]json.RawMessage
+			if json.Unmarshal(out.Body, &got) != nil || !bytes.Contains(got["oss_upload"], []byte(`"code":"upload_failed"`)) || len(out.ClearHeaders) == 0 {
+				t.Fatal("missing fallback details")
+			}
+			delete(got, "oss_upload")
+			var want map[string]json.RawMessage
+			json.Unmarshal(body, &want)
+			actual, _ := json.Marshal(got)
+			original, _ := json.Marshal(want)
+			if !bytes.Equal(actual, original) {
 				t.Fatal("partial replacement")
 			}
 		} else if string(out.Body) != `{"created":9007199254740993,"data":[{"generation_id":"id-1","url":"https://example.invalid/png"},{"extra":[true,{"k":1}],"url":"https://example.invalid/jpg"}],"model":"sample","safety_identifier":null,"usage":{"total_tokens":216}}` || len(out.ClearHeaders) == 0 {
@@ -119,11 +129,11 @@ func TestRewriteKeepsOriginalForFallback(t *testing.T) {
 	body := []byte(`{"data":[{"encrypted_edit_state":"secret\\\"value","b64_json":"` + png + `","other":{"value":9007199254740993}}]}`)
 	original := bytes.Clone(body)
 	called := false
-	result := rewrite(t.Context(), "test", body, func(context.Context, string, []byte, string, string) (string, error) {
+	result, reason := rewrite(t.Context(), "test", body, func(context.Context, string, []byte, string, string) (string, error) {
 		called = true
 		return "", errors.New("upload failed")
 	})
-	if !called || result != nil || !bytes.Equal(body, original) {
+	if !called || reason != "upload_failed" || result != nil || !bytes.Equal(body, original) {
 		t.Fatal("fallback must preserve the original response")
 	}
 }
@@ -137,7 +147,7 @@ func BenchmarkRewriteEditState(b *testing.B) {
 			body := []byte(`{"data":[{"b64_json":"` + png + `","encrypted_edit_state":"` + strings.Repeat("x", size) + `"}]}`)
 			b.ReportAllocs()
 			for b.Loop() {
-				if rewrite(b.Context(), "bench", body, upload) == nil {
+				if out, _ := rewrite(b.Context(), "bench", body, upload); out == nil {
 					b.Fatal("rewrite failed")
 				}
 			}
@@ -148,10 +158,10 @@ func BenchmarkRewriteEditState(b *testing.B) {
 func TestInvalidBatch(t *testing.T) {
 	for _, entry := range []string{`{"b64_json":3}`, `{"url":false}`, `{"b64_json":"!"}`, `{"url":"https://example.invalid/1"}`, `{"b64_json":"dGV4dA=="}`, `{"url":"data:image/webp;base64,` + png + `"}`} {
 		body := []byte(`{"data":[{"b64_json":"` + png + `"},` + entry + `]}`)
-		if rewrite(t.Context(), "test", body, func(context.Context, string, []byte, string, string) (string, error) {
+		if out, _ := rewrite(t.Context(), "test", body, func(context.Context, string, []byte, string, string) (string, error) {
 			t.Fatal("unexpected upload")
 			return "", nil
-		}) != nil {
+		}); out != nil {
 			t.Fatal("invalid batch rewritten")
 		}
 	}
@@ -351,6 +361,85 @@ func TestRegistrationDiagnostics(t *testing.T) {
 				if !strings.Contains(logs.String(), "method="+method+" config_failed "+tc.want) || strings.Contains(logs.String()+reply, marker) || reply != `{"ok":false,"error":{"code":"plugin_error","message":"invalid RPC or OSS configuration"}}` {
 					t.Fatal("unexpected registration diagnostic or RPC error")
 				}
+			}
+		})
+	}
+}
+
+func TestUploadErrorResponse(t *testing.T) {
+	for code, err := range map[string]error{
+		"upload_failed":       errors.New("private backend details"),
+		"upload_timeout":      fmt.Errorf("private: %w", context.DeadlineExceeded),
+		"credentials_expired": storage.ErrCredentialsExpired,
+		"sign_failed":         storage.ErrSignURL,
+	} {
+		var p Plugin
+		p.runtime.Store(&runtimeConfig{timeout: time.Second, upload: func(context.Context, string, []byte, string, string) (string, error) { return "", err }})
+		req := request("abc", "true")
+		p.pending.Store(req.RequestID, "trace")
+		body := []byte(`{"data":[{"b64_json":"` + png + `"}]}`)
+		out := p.after(api.ResponseInterceptRequest{RequestID: req.RequestID, Metadata: req.Metadata, StatusCode: 200, Body: body})
+		var got struct {
+			Info map[string]string `json:"oss_upload"`
+		}
+		if json.Unmarshal(out.Body, &got) != nil || got.Info["status"] != "fallback" || got.Info["code"] != code || got.Info["request_id"] != "abc" || got.Info["message"] == "" || bytes.Contains(out.Body, []byte("private")) || !bytes.Contains(out.Body, []byte(png)) {
+			t.Errorf("unexpected fallback for %s", code)
+		}
+	}
+	for _, body := range []string{`not json`, `{"error":{},"data":[]}`, `{"data":[],"oss_upload":null}`} {
+		if fallbackBody([]byte(body), "id", "invalid_image") != nil {
+			t.Error("unexpected overwrite")
+		}
+	}
+}
+
+func TestForbiddenDetails(t *testing.T) {
+	var p Plugin
+	cfg := &runtimeConfig{callers: map[string]caller{scope: {fingerprint: "test"}}}
+	for reason, callerScope := range map[string]string{"upload_disabled": scope, "missing_identity": "", "unknown_caller": "unknown", "config_unavailable": scope} {
+		if reason == "config_unavailable" {
+			p.runtime.Store(nil)
+		} else {
+			p.runtime.Store(cfg)
+		}
+		req := request("abc", "true")
+		req.CallerScope = callerScope
+		out := p.before(req)
+		var got struct{ Error map[string]string }
+		if !out.Terminate || out.StatusCode != 403 || json.Unmarshal(out.ResponseBody, &got) != nil || got.Error["code"] != "oss_upload_forbidden" || got.Error["reason"] != reason || got.Error["request_id"] != "abc" || got.Error["message"] == "" {
+			t.Errorf("invalid reason %s", reason)
+		}
+	}
+}
+
+func TestImageSourcePriority(t *testing.T) {
+	for _, tc := range []struct{ name, primary, secondary, want, reason string }{
+		{"external", png, "https://example.invalid/a", "png", ""},
+		{"both-valid", png, "data:image/jpeg;base64," + jpeg, "png", ""},
+		{"invalid-base64", "!", "data:image/jpeg;base64," + jpeg, "jpg", ""},
+		{"non-image", "dGV4dA==", "data:image/png;base64," + png, "png", ""},
+		{"external-only", "", "https://example.invalid/a", "", "external_url"},
+		{"bad-uri", "!", "data:image/jpeg;base64," + png, "", "invalid_image"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{"data": []map[string]string{{"b64_json": tc.primary, "url": tc.secondary}}})
+			calls := 0
+			out, reason := rewrite(t.Context(), "id", body, func(_ context.Context, _ string, _ []byte, _, ext string) (string, error) {
+				calls++
+				if ext != tc.want {
+					t.Fatalf("unexpected source: %s", ext)
+				}
+				return "https://cdn.example.com/" + ext, nil
+			})
+			if reason != tc.reason {
+				t.Fatalf("reason = %q", reason)
+			}
+			if reason != "" {
+				if calls != 0 || out != nil {
+					t.Fatal("invalid image uploaded")
+				}
+			} else if calls != 1 || string(out) != `{"data":[{"url":"https://cdn.example.com/`+tc.want+`"}]}` {
+				t.Fatal("unexpected rewritten image")
 			}
 		})
 	}

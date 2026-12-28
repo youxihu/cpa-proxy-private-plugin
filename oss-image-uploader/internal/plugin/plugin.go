@@ -57,7 +57,7 @@ func (p *Plugin) dispatch(method string, raw []byte) (any, error) {
 		return map[string]any{
 			"schema_version": pluginabi.SchemaVersion,
 			"metadata": api.Metadata{
-				Name: "oss-image-uploader", Version: "0.0.3", Author: "youxihu",
+				Name: "oss-image-uploader", Version: "0.0.4", Author: "youxihu",
 				ConfigFields:     fields,
 				GitHubRepository: "https://github.com/youxihu/cpa-proxy-private-plugin",
 			},
@@ -128,8 +128,9 @@ func (p *Plugin) before(req api.RequestInterceptRequest) (out api.RequestInterce
 		// 仅信任 CPA 认证后传递的身份，不从请求头或正文读取。
 		cfg := p.runtime.Load()
 		var client caller
+		var matched bool
 		if cfg != nil {
-			client = cfg.callers[req.CallerScope]
+			client, matched = cfg.callers[req.CallerScope]
 		}
 		decision := "denied"
 		if client.allowed && req.RequestID != "" && req.CallerScope != "" {
@@ -137,9 +138,23 @@ func (p *Plugin) before(req api.RequestInterceptRequest) (out api.RequestInterce
 		}
 		log.Printf("oss-image-uploader request=%q trace=%q auth=%s fingerprint=%q remark=%q", req.RequestID, req.TraceID, decision, client.fingerprint, client.remark)
 		if decision == "denied" {
+			reason, message := "upload_disabled", "当前 API Key 未开启 OSS 上传权限，请联系管理员在插件配置中授权。"
+			switch {
+			case cfg == nil || cfg.callers == nil:
+				reason, message = "config_unavailable", "插件无法读取授权配置，请联系管理员检查配置文件路径和权限。"
+			case req.CallerScope == "" || req.RequestID == "":
+				reason, message = "missing_identity", "请求缺少调用身份或请求标识，请联系管理员检查 CPA 鉴权配置。"
+			case !matched:
+				reason, message = "unknown_caller", "插件未匹配到当前 API Key，请联系管理员检查客户端密钥列表并重载配置。"
+			}
+			body, _ := json.Marshal(map[string]map[string]string{"error": {
+				"message": message, "type": "permission_error",
+				"code": "oss_upload_forbidden", "reason": reason, "request_id": req.RequestID,
+			}})
+
 			return api.RequestInterceptResponse{Terminate: true, StatusCode: http.StatusForbidden,
 				ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
-				ResponseBody:    []byte(`{"error":{"message":"OSS upload is not permitted for this API key","type":"permission_error","code":"oss_upload_forbidden"}}`)}
+				ResponseBody:    body}
 		}
 		p.pending.Store(req.RequestID, req.TraceID)
 	}
@@ -152,18 +167,23 @@ func (p *Plugin) after(req api.ResponseInterceptRequest) (out api.ResponseInterc
 		return
 	}
 	started := time.Now()
+	var reason string
 	defer func() {
-		log.Printf("oss-image-uploader request=%q trace=%q input_bytes=%d output_bytes=%d rewrite_us=%d fallback=%t", req.RequestID, trace, len(req.Body), len(out.Body), time.Since(started).Microseconds(), len(out.Body) == 0)
+		log.Printf("oss-image-uploader request=%q trace=%q input_bytes=%d output_bytes=%d rewrite_us=%d fallback=%t reason=%q", req.RequestID, trace, len(req.Body), len(out.Body), time.Since(started).Microseconds(), reason != "", reason)
 	}()
 	s := p.runtime.Load()
 	if s == nil {
-		return
+		reason = "plugin_unavailable"
+	} else {
+		// CPA 的 C ABI 不传递 Go context，限制整批上传耗时。
+		ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+		defer cancel()
+		out.Body, reason = rewrite(ctx, req.RequestID, req.Body, s.upload)
 	}
-	// CPA 的 C ABI 不传递 Go context，限制整批上传耗时。
-	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
-	defer cancel()
-	if body := rewrite(ctx, req.RequestID, req.Body, s.upload); len(body) > 0 {
-		out.Body = body
+	if reason != "" {
+		out.Body = fallbackBody(req.Body, req.RequestID, reason)
+	}
+	if len(out.Body) > 0 {
 		out.ClearHeaders = []string{"Content-Length", "Content-Encoding", "ETag", "Content-MD5"}
 	}
 	return
